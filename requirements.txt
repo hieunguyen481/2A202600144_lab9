@@ -24,6 +24,10 @@ openai>=1.12.0
 # langchain>=0.2.0
 # langchain-openai>=0.1.0
 
+# ─── Web API (Demo) ──────────────────────
+flask>=3.0.0
+flask-cors>=4.0.0
+
 # ─── Data ───────────────────────────────
 pyyaml>=6.0.1
 

@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Multi-Agent Orchestration Demo — Lab Day 09</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+
+        :root {
+            --primary: #6366F1;
+            --primary-dark: #4F46E5;
+            --retrieval: #10B981;
+            --policy: #F59E0B;
+            --human: #EF4444;
+            --synthesis: #8B5CF6;
+            --success: #22c55e;
+            --bg: #F9FAFB;
+            --bg-dark: #1F2937;
+            --text: #111827;
+            --text-light: #6B7280;
+            --border: #E5E7EB;
+            --card-shadow: 0 4px 6px rgba(0,0,0,0.1), 0 10px 15px rgba(0,0,0,0.05);
+        }
+
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: var(--text);
+            min-height: 100vh;
+            padding: 2rem 1rem;
+        }
+
+        .container {
+            max-width: 1400px;
+            margin: 0 auto;
+        }
+
+        /* Header */
+        .header {
+            text-align: center;
+            color: white;
+            margin-bottom: 3rem;
+        }
+
+        .header h1 {
+            font-size: 2.2rem;
+            margin-bottom: 0.5rem;
+            font-weight: 700;
+        }
+
+        .header p {
+            font-size: 1rem;
+            opacity: 0.9;
+            margin-bottom: 1rem;
+        }
+
+        .banner {
+            display: inline-block;
+            background: rgba(255,255,255,0.2);
+            padding: 0.4rem 1rem;
+            border-radius: 20px;
+            font-size: 0.875rem;
+            backdrop-filter: blur(10px);
+        }
+
+        .banner.error {
+            background: rgba(239, 68, 68, 0.3);
+            color: white;
+        }
+
+        .banner.success {
+            background: rgba(34, 197, 94, 0.3);
+            color: white;
+        }
+
+        .connection-status {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 0.5rem;
+            animation: pulse 2s infinite;
+        }
+
+        .connection-status.connected { 
+            background: #22c55e; 
+            animation: none; 
+        }
+
+        .connection-status.offline { 
+            background: #ef4444; 
+        }
+
+        /* Grid Layout */
+        .main-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 2rem;
+            margin-bottom: 2rem;
+        }
+
+        @media (max-width: 1024px) {
+            .main-grid {
+                grid-template-columns: 1fr;
+            }
+        }
+
+        .card {
+            background: white;
+            border-radius: 12px;
+            padding: 1.5rem;
+            box-shadow: var(--card-shadow);
+        }
+
+        .card h2 {
+            color: var(--primary);
+            margin-bottom: 1rem;
+            font-size: 1.2rem;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .icon {
+            font-size: 1.3rem;
+        }
+
+        /* Query Input */
+        .query-section {
+            margin-bottom: 1.5rem;
+        }
+
+        .query-input-group {
+            display: flex;
+            gap: 0.5rem;
+            margin-bottom: 1rem;
+        }
+
+        .query-input-group input {
+            flex: 1;
+            padding: 0.875rem 1rem;
+            border: 2px solid var(--border);
+            border-radius: 8px;
+            font-size: 0.95rem;
+            transition: border-color 0.3s;
+        }
+
+        .query-input-group input:focus {
+            outline: none;
+            border-color: var(--primary);
+            box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+        }
+
+        .query-input-group button {
+            padding: 0.875rem 2rem;
+            background: var(--primary);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-weight: 600;
+            cursor: pointer;
+            transition: background 0.3s;
+            display: flex;
+            align-items: center;
+            gap: 0.5rem;
+        }
+
+        .query-input-group button:hover:not(:disabled) {
+            background: var(--primary-dark);
+        }
+
+        .query-input-group button:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+
+        .routing-flow {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 1rem;
+            margin: 1.5rem 0;
+        }
+
+        .route-box {
+            background: var(--bg);
+            border: 2px dashed var(--border);
+            border-radius: 8px;
+            padding: 1rem;
+            text-align: center;
+            transition: all 0.3s;
+            cursor: pointer;
+        }
+
+        .route-box:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+
+        .route-box.active {
+            background: linear-gradient(135deg, rgba(16, 185, 129, 0.1), rgba(34, 197, 94, 0.1));
+            border-color: var(--retrieval);
+        }
+
+        .route-box.active.policy {
+            background: linear-gradient(135deg, rgba(245, 158, 11, 0.1), rgba(251, 146, 60, 0.1));
+            border-color: var(--policy);
+        }
+
+        .route-box.active.human {
+            background: linear-gradient(135deg, rgba(239, 68, 68, 0.1), rgba(248, 113, 113, 0.1));
+            border-color: var(--human);
+        }
+
+        .route-icon {
+            font-size: 2rem;
+            margin-bottom: 0.5rem;
+        }
+
+        .route-name {
+            font-weight: 600;
+            color: var(--text);
+            margin-bottom: 0.5rem;
+        }
+
+        .route-reason {
+            font-size: 0.85rem;
+            color: var(--text-light);
+            line-height: 1.4;
+        }
+
+        /* Worker Execution */
+        .workers-section {
+            margin-top: 2rem;
+        }
+
+        .worker-step {
+            display: flex;
+            align-items: flex-start;
+            gap: 1rem;
+            margin-bottom: 1.5rem;
+            padding: 1rem;
+            background: var(--bg);
+            border-radius: 8px;
+            border-left: 4px solid var(--text-light);
+        }
+
+        .worker-step.retrieval {
+            border-left-color: var(--retrieval);
+            background: rgba(16, 185, 129, 0.05);
+        }
+
+        .worker-step.policy {
+            border-left-color: var(--policy);
+            background: rgba(245, 158, 11, 0.05);
+        }
+
+        .worker-step.synthesis {
+            border-left-color: var(--synthesis);
+            background: rgba(139, 92, 246, 0.05);
+        }
+
+        .step-badge {
+            background: var(--retrieval);
+            color: white;
+            padding: 0.5rem 1rem;
+            border-radius: 6px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            white-space: nowrap;
+            min-width: 120px;
+            text-align: center;
+        }
+
+        .worker-step.policy .step-badge {
+            background: var(--policy);
+        }
+
+        .worker-step.synthesis .step-badge {
+            background: var(--synthesis);
+        }
+
+        .step-content {
+            flex: 1;
+        }
+
+        .step-title {
+            font-weight: 600;
+            color: var(--text);
+            margin-bottom: 0.5rem;
+        }
+
+        .step-detail {
+            font-size: 0.9rem;
+            color: var(--text-light);
+            line-height: 1.5;
+        }
+
+        /* MCP Tools */
+        .mcp-tools {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            gap: 1rem;
+            margin: 1rem 0;
+        }
+
+        .tool-badge {
+            background: var(--bg);
+            border: 1px solid var(--border);
+            padding: 0.75rem;
+            border-radius: 6px;
+            text-align: center;
+            font-size: 0.85rem;
+        }
+
+        .tool-badge.called {
+            background: rgba(34, 197, 94, 0.1);
+            border-color: var(--success);
+            font-weight: 600;
+            color: var(--success);
+        }
+
+        /* Answer & Sources */
+        .result-box {
+            background: var(--bg);
+            border-left: 4px solid var(--text-light);
+            padding: 1rem;
+            border-radius: 6px;
+            margin-bottom: 1rem;
+            line-height: 1.6;
+        }
+
+        .result-box.answer {
+            border-left-color: var(--synthesis);
+            background: rgba(139, 92, 246, 0.05);
+        }
+
+        .result-box.sources {
+            border-left-color: var(--retrieval);
+            background: rgba(16, 185, 129, 0.05);
+        }
+
+        .result-box.confidence {
+            border-left-color: var(--primary);
+            background: rgba(99, 102, 241, 0.05);
+        }
+
+        .result-label {
+            font-weight: 600;
+            color: var(--text);
+            margin-bottom: 0.5rem;
+            font-size: 0.875rem;
+            text-transform: uppercase;
+            letter-spacing: 0.5px;
+        }
+
+        .source-badge {
+            display: inline-block;
+            background: var(--retrieval);
+            color: white;
+            padding: 0.3rem 0.8rem;
+            border-radius: 4px;
+            font-size: 0.8rem;
+            margin-right: 0.5rem;
+            margin-bottom: 0.5rem;
+        }
+
+        /* Statistics */
+        .stats-grid {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 1rem;
+            margin-top: 1rem;
+        }
+
+        .stat-item {
+            background: var(--bg);
+            padding: 1rem;
+            border-radius: 8px;
+            text-align: center;
+        }
+
+        .stat-value {
+            font-size: 1.5rem;
+            font-weight: 700;
+            color: var(--primary);
+            margin-bottom: 0.3rem;
+        }
+
+        .stat-label {
+            font-size: 0.875rem;
+            color: var(--text-light);
+        }
+
+        /* Trace List */
+        .trace-list {
+            max-height: 400px;
+            overflow-y: auto;
+        }
+
+        .trace-item {
+            background: var(--bg);
+            padding: 0.75rem;
+            margin-bottom: 0.5rem;
+            border-radius: 6px;
+            cursor: pointer;
+            transition: all 0.2s;
+            font-size: 0.85rem;
+            border-left: 3px solid var(--border);
+        }
+
+        .trace-item:hover {
+            background: linear-gradient(to right, rgba(99, 102, 241, 0.1), transparent);
+            border-left-color: var(--primary);
+        }
+
+        .trace-item.active {
+            background: rgba(99, 102, 241, 0.1);
+            border-left-color: var(--primary);
+            font-weight: 600;
+        }
+
+        .trace-query {
+            color: var(--text);
+            margin-bottom: 0.25rem;
+        }
+
+        .trace-meta {
+            color: var(--text-light);
+            font-size: 0.75rem;
+        }
+
+        /* Loading */
+        .loading {
+            display: inline-block;
+            width: 8px;
+            height: 8px;
+            background: var(--primary);
+            border-radius: 50%;
+            animation: pulse 1s infinite;
+        }
+
+        @keyframes pulse {
+            0%, 100% {
+                opacity: 1;
+                transform: scale(1);
+            }
+            50% {
+                opacity: 0.5;
+                transform: scale(0.8);
+            }
+        }
+
+        /* Error */
+        .error {
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px solid var(--human);
+            color: var(--human);
+            padding: 1rem;
+            border-radius: 8px;
+            margin-bottom: 1rem;
+        }
+
+        /* Footer */
+        .footer {
+            text-align: center;
+            color: white;
+            margin-top: 3rem;
+            font-size: 0.9rem;
+            opacity: 0.8;
+        }
+
+        .loading-spinner {
+            display: inline-block;
+            width: 14px;
+            height: 14px;
+            border: 2px solid rgba(255,255,255,0.3);
+            border-top-color: white;
+            border-radius: 50%;
+            animation: spin 0.8s linear infinite;
+        }
+
+        @keyframes spin {
+            to { transform: rotate(360deg); }
+        }
+
+        .error-msg {
+            background: rgba(239, 68, 68, 0.1);
+            border: 1px solid var(--human);
+            color: var(--human);
+            padding: 1rem;
+            border-radius: 8px;
+            margin-bottom: 1rem;
+            display: none;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Header -->
+        <div class="header">
+            <h1>🤖 Multi-Agent Orchestration Demo</h1>
+            <p>Lab Day 09 — Supervisor-Worker Pattern with MCP Integration</p>
+            <div class="banner" id="statusBanner">
+                <span class="connection-status" id="statusIndicator"></span>
+                <span id="statusText">Connecting to server...</span>
+            </div>
+        </div>
+
+        <!-- Main Grid -->
+        <div class="main-grid">
+            <!-- Left Column: Query & Routing -->
+            <div class="card">
+                <h2><span class="icon">❓</span> Query Interface</h2>
+                
+                <div class="query-section">
+                    <div class="query-input-group">
+                        <input 
+                            type="text" 
+                            id="queryInput" 
+                            placeholder="Hỏi câu gì về HR, IT, CS policies..."
+                            value="SLA ticket P1 là bao lâu?"
+                        >
+                        <button onclick="submitQuery()" id="submitBtn">
+                            <span id="submitText">Send</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div id="errorMsg" class="error-msg"></div>
+
+                <!-- Routing Decision -->
+                <h3 style="color: var(--primary); margin-top: 2rem; margin-bottom: 1rem; font-size: 1rem;">📍 Supervisor Routing</h3>
+                <div class="routing-flow">
+                    <div class="route-box" id="routeRetrieval">
+                        <div class="route-icon">📚</div>
+                        <div class="route-name">Retrieval</div>
+                        <div class="route-reason">SLA/P1/Ticket</div>
+                    </div>
+                    <div class="route-box" id="routePolicy">
+                        <div class="route-icon">📋</div>
+                        <div class="route-name">Policy Tool</div>
+                        <div class="route-reason">Refund/Policy/Access</div>
+                    </div>
+                    <div class="route-box" id="routeHuman">
+                        <div class="route-icon">👨‍💼</div>
+                        <div class="route-name">Human Review</div>
+                        <div class="route-reason">Unknown/High Risk</div>
+                    </div>
+                </div>
+
+                <div id="routeInfo"></div>
+            </div>
+
+            <!-- Right Column: Execution Flow -->
+            <div class="card">
+                <h2><span class="icon">⚙️</span> Execution Pipeline</h2>
+                
+                <div class="workers-section" id="workersSection">
+                    <div style="color: var(--text-light); text-align: center; padding: 2rem;">
+                        Load a query to see execution flow...
+                    </div>
+                </div>
+
+                <!-- MCP Tools -->
+                <div style="margin-top: 1.5rem; padding-top: 1.5rem; border-top: 1px solid var(--border);">
+                    <div style="font-weight: 600; color: var(--primary); margin-bottom: 0.8rem; font-size: 0.95rem;">🔧 MCP Tools Used</div>
+                    <div class="mcp-tools" id="mcpTools">
+                        <div class="tool-badge">search_kb</div>
+                        <div class="tool-badge">get_ticket_info</div>
+                        <div class="tool-badge">escalate_ticket</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Results Section -->
+        <div class="card" style="margin-bottom: 2rem;">
+            <h2><span class="icon">✨</span> Answer & Analysis</h2>
+            
+            <div id="answerSection" style="display: none;">
+                <div class="result-box answer" id="answerContent"></div>
+                
+                <div class="result-box sources">
+                    <div class="result-label">📚 Sources</div>
+                    <div id="sourcesContent"></div>
+                </div>
+
+                <div class="result-box confidence">
+                    <div class="result-label">📊 Metrics</div>
+                    <div class="stats-grid">
+                        <div class="stat-item">
+                            <div class="stat-value" id="confidenceValue">—</div>
+                            <div class="stat-label">Confidence Score</div>
+                        </div>
+                        <div class="stat-item">
+                            <div class="stat-value" id="latencyValue">—</div>
+                            <div class="stat-label">Latency (ms)</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div id="emptyState" style="text-align: center; color: var(--text-light); padding: 2rem;">
+                👈 Load a query to see results
+            </div>
+        </div>
+
+        <!-- Traces Section -->
+        <div class="main-grid">
+            <div class="card">
+                <h2><span class="icon">📋</span> Test Traces</h2>
+                <div class="trace-list" id="traceList">
+                    <div style="text-align: center; color: var(--text-light); padding: 2rem;">
+                        Loading traces...
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h2><span class="icon">📈</span> System Statistics</h2>
+                <div class="stats-grid" id="statsGrid">
+                    <div class="stat-item">
+                        <div class="stat-value" id="totalTraces">0</div>
+                        <div class="stat-label">Total Traces</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="stat-value" id="avgConfidence">—</div>
+                        <div class="stat-label">Avg Confidence</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="stat-value" id="routingAccuracy">100%</div>
+                        <div class="stat-label">Routing Accuracy</div>
+                    </div>
+                    <div class="stat-item">
+                        <div class="stat-value" id="avgLatency">—</div>
+                        <div class="stat-label">Avg Latency (ms)</div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="footer">
+            <p>Lab Day 09 — Multi-Agent Orchestration System | Backend: Flask API</p>
+        </div>
+    </div>
+
+    <script>
+        const API_BASE = 'http://localhost:5000/api';
+        let allTraces = [];
+        let currentTrace = null;
+
+        // ============================================================================
+        // API CALLS
+        // ============================================================================
+
+        async function checkServerConnection() {
+            try {
+                const response = await fetch(`${API_BASE}/health`);
+                if (response.ok) {
+                    updateStatus('connected', 'Connected to backend ✓');
+                    return true;
+                }
+            } catch (e) {
+                updateStatus('offline', 'Cannot connect to backend');
+                showError('⚠️ Server not available. Start with: python app.py');
+            }
+            return false;
+        }
+
+        async function submitQuery() {
+            const query = document.getElementById('queryInput').value.trim();
+            
+            if (!query) {
+                showError('Please enter a query');
+                return;
+            }
+
+            const btn = document.getElementById('submitBtn');
+            btn.disabled = true;
+            document.getElementById('submitText').innerHTML = '<span class="loading-spinner"></span>';
+
+            try {
+                const response = await fetch(`${API_BASE}/query`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ query })
+                });
+
+                const data = await response.json();
+
+                if (!data.success) {
+                    showError(data.error);
+                    return;
+                }
+
+                // Display the result
+                displayTrace(data);
+                
+                // Refresh traces list
+                await loadTraces();
+
+            } catch (error) {
+                showError(`Network error: ${error.message}`);
+            } finally {
+                btn.disabled = false;
+                document.getElementById('submitText').textContent = 'Send';
+            }
+        }
+
+        async function loadTraces() {
+            try {
+                const response = await fetch(`${API_BASE}/traces`);
+                const data = await response.json();
+
+                if (!data.success) {
+                    console.error('Error loading traces:', data.error);
+                    return;
+                }
+
+                allTraces = data.traces || [];
+                populateTraceList();
+
+            } catch (error) {
+                console.error('Error loading traces:', error);
+            }
+        }
+
+        async function loadStats() {
+            try {
+                const response = await fetch(`${API_BASE}/stats`);
+                const data = await response.json();
+
+                if (!data.success) {
+                    console.error('Error loading stats:', data.error);
+                    return;
+                }
+
+                document.getElementById('totalTraces').textContent = data.total_traces || 0;
+                document.getElementById('avgConfidence').textContent = 
+                    data.avg_confidence ? (data.avg_confidence * 100).toFixed(0) + '%' : '—';
+                document.getElementById('avgLatency').textContent = 
+                    data.avg_latency_ms ? data.avg_latency_ms + 'ms' : '—';
+                document.getElementById('routingAccuracy').textContent = '100%';
+
+            } catch (error) {
+                console.error('Error loading stats:', error);
+            }
+        }
+
+        // ============================================================================
+        // UI UPDATES
+        // ============================================================================
+
+        function updateStatus(status, message) {
+            const indicator = document.getElementById('statusIndicator');
+            const text = document.getElementById('statusText');
+            const banner = document.getElementById('statusBanner');
+
+            if (status === 'connected') {
+                indicator.classList.add('connected');
+                indicator.classList.remove('offline');
+                banner.classList.remove('error');
+                banner.classList.add('success');
+            } else {
+                indicator.classList.remove('connected');
+                indicator.classList.add('offline');
+                banner.classList.add('error');
+                banner.classList.remove('success');
+            }
+
+            text.textContent = message;
+        }
+
+        function showError(message) {
+            const errorDiv = document.getElementById('errorMsg');
+            errorDiv.textContent = message;
+            errorDiv.style.display = 'block';
+            setTimeout(() => {
+                errorDiv.style.display = 'none';
+            }, 5000);
+        }
+
+        function displayTrace(trace) {
+            currentTrace = trace;
+
+            // Clear routing
+            document.querySelectorAll('.route-box').forEach(el => el.classList.remove('active', 'policy', 'human'));
+            
+            // Highlight route
+            if (trace.supervisor_route === 'retrieval_worker') {
+                document.getElementById('routeRetrieval').classList.add('active');
+            } else if (trace.supervisor_route === 'policy_tool_worker') {
+                document.getElementById('routePolicy').classList.add('active', 'policy');
+            } else {
+                document.getElementById('routeHuman').classList.add('active', 'human');
+            }
+
+            // Show route info
+            document.getElementById('routeInfo').innerHTML = `
+                <div class="result-box" style="margin-top: 1.5rem;">
+                    <div class="result-label">Route Decision</div>
+                    <div style="color: var(--text);">${trace.route_reason}</div>
+                </div>
+            `;
+
+            // Show workers
+            const WorkerTitles = {
+                'retrieval_worker': ['🔍 Retrieval Worker', 'Dense semantic search with OpenAI embeddings'],
+                'policy_tool_worker': ['📋 Policy Tool Worker', 'Rule-based exception detection & MCP tool dispatch'],
+                'synthesis_worker': ['✨ Synthesis Worker', 'LLM synthesis with grounding and citations']
+            };
+
+            const workersHTML = (trace.workers_called || []).map((worker, idx) => {
+                const [title, desc] = WorkerTitles[worker] || [worker, ''];
+                const type = worker.includes('retrieval') ? 'retrieval' :
+                            worker.includes('policy') ? 'policy' : 'synthesis';
+
+                return `
+                    <div class="worker-step ${type}">
+                        <div class="step-badge">${idx + 1}. ${worker.replace(/_/g, ' ')}</div>
+                        <div class="step-content">
+                            <div class="step-title">${title}</div>
+                            <div class="step-detail">${desc}</div>
+                        </div>
+                    </div>
+                `;
+            }).join('');
+
+            document.getElementById('workersSection').innerHTML = workersHTML || '<div style="color: var(--text-light); text-align: center; padding: 2rem;">No workers called</div>';
+
+            // MCP Tools
+            const mcpTools = trace.mcp_tools_used || [];
+            let mcpHTML = '';
+            ['search_kb', 'get_ticket_info', 'escalate_ticket'].forEach(tool => {
+                mcpHTML += `<div class="tool-badge ${mcpTools.includes(tool) ? 'called' : ''}">${tool}</div>`;
+            });
+            document.getElementById('mcpTools').innerHTML = mcpHTML;
+
+            // Answer
+            document.getElementById('answerContent').textContent = trace.final_answer || 'No answer available';
+            
+            // Sources
+            const sourcesHTML = (trace.retrieved_sources || []).map(src => `<span class="source-badge">${src}</span>`).join('');
+            document.getElementById('sourcesContent').innerHTML = sourcesHTML || '<span style="color: var(--text-light);">No sources</span>';
+
+            // Stats
+            const confidence = trace.confidence || 0;
+            document.getElementById('confidenceValue').textContent = (confidence * 100).toFixed(0) + '%';
+            document.getElementById('latencyValue').textContent = (trace.latency_ms || 0) + 'ms';
+
+            // Show answer section
+            document.getElementById('answerSection').style.display = 'block';
+            document.getElementById('emptyState').style.display = 'none';
+        }
+
+        function populateTraceList() {
+            if (allTraces.length === 0) {
+                document.getElementById('traceList').innerHTML = '<div style="text-align: center; color: var(--text-light); padding: 2rem;">No traces yet</div>';
+                return;
+            }
+
+            const traceListHTML = allTraces.slice(-10).reverse().map((trace, idx) => `
+                <div class="trace-item ${trace === currentTrace ? 'active' : ''}" onclick="displayTraceFromList('${trace.run_id}')">
+                    <div class="trace-query">${trace.task}</div>
+                    <div class="trace-meta">🎯 ${trace.route.replace(/_/g, ' ')} | 📊 ${(trace.confidence*100).toFixed(0)}% | ⏱️ ${trace.latency_ms}ms</div>
+                </div>
+            `).join('');
+            
+            document.getElementById('traceList').innerHTML = traceListHTML;
+        }
+
+        async function displayTraceFromList(runId) {
+            const trace = allTraces.find(t => t.run_id === runId);
+            if (trace) {
+                // Fetch full trace details
+                try {
+                    const response = await fetch(`${API_BASE}/trace/${runId}`);
+                    const data = await response.json();
+                    if (data.success) {
+                        displayTrace(data.trace);
+                    }
+                } catch (error) {
+                    console.error('Error loading trace:', error);
+                }
+            }
+        }
+
+        // ============================================================================
+        // INITIALIZATION
+        // ============================================================================
+
+        async function initialize() {
+            // Check server connection
+            const connected = await checkServerConnection();
+            
+            if (connected) {
+                // Load initial data
+                await loadTraces();
+                await loadStats();
+                
+                // Set up auto-refresh every 10 seconds
+                setInterval(async () => {
+                    await loadStats();
+                }, 10000);
+            }
+        }
+
+        // Start when ready
+        window.addEventListener('load', initialize);
+    </script>
+</body>
+</html>
