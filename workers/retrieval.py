@@ -4,12 +4,11 @@ Sprint 2: Implement retrieval từ ChromaDB, trả về chunks + sources.
 
 Input (từ AgentState):
     - task: câu hỏi cần retrieve
-    - (optional) retrieved_chunks nếu đã có từ trước
+    - top_k: số chunks cần lấy (mặc định 3)
 
 Output (vào AgentState):
     - retrieved_chunks: list of {"text", "source", "score", "metadata"}
     - retrieved_sources: list of source filenames
-    - worker_io_log: log input/output của worker này
 
 Gọi độc lập để test:
     python workers/retrieval.py
@@ -17,6 +16,16 @@ Gọi độc lập để test:
 
 import os
 import sys
+import io
+from pathlib import Path
+from typing import List, Dict, Any, Optional, Callable
+from dotenv import load_dotenv
+
+# Fix Unicode encoding for Windows console
+if sys.stdout.encoding != 'utf-8':
+    sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding='utf-8')
+
+load_dotenv()
 
 # ─────────────────────────────────────────────
 # Worker Contract (xem contracts/worker_contracts.yaml)
@@ -26,160 +35,242 @@ import sys
 
 WORKER_NAME = "retrieval_worker"
 DEFAULT_TOP_K = 3
+CHROMA_DB_DIR = Path(__file__).parent.parent / "chroma_db"
 
 
-def _get_embedding_fn():
+def _get_embedding_fn() -> Optional[Callable[[str], List[float]]]:
     """
     Trả về embedding function.
-    TODO Sprint 1: Implement dùng OpenAI hoặc Sentence Transformers.
+    Ưu tiên: OpenAI > Sentence Transformers (offline)
     """
-    # Option A: Sentence Transformers (offline, không cần API key)
+    # Option A: OpenAI (preferred - faster, no download needed)
+    try:
+        from openai import OpenAI
+        api_key = os.getenv("OPENAI_API_KEY")
+        if not api_key:
+            raise ValueError("OPENAI_API_KEY not set")
+        
+        client = OpenAI(api_key=api_key)
+        
+        def embed_openai(text: str) -> List[float]:
+            if not text.strip():
+                return [0.0] * 1536
+            response = client.embeddings.create(
+                input=text,
+                model="text-embedding-3-small"
+            )
+            return response.data[0].embedding
+        
+        print(f"[{WORKER_NAME}] Using OpenAI text-embedding-3-small")
+        return embed_openai
+    except Exception as e:
+        print(f"[{WORKER_NAME}] OpenAI embedding failed: {e}, trying Sentence Transformers...")
+        pass
+
+    # Option B: Sentence Transformers (offline, không cần API key)
     try:
         from sentence_transformers import SentenceTransformer
         model = SentenceTransformer("all-MiniLM-L6-v2")
-        def embed(text: str) -> list:
-            return model.encode([text])[0].tolist()
-        return embed
+        
+        def embed_local(text: str) -> List[float]:
+            return model.encode([text])[0].tolist() if text.strip() else [0.0] * 384
+        
+        print(f"[{WORKER_NAME}] Using Sentence Transformers (offline)")
+        return embed_local
     except ImportError:
+        print(f"[{WORKER_NAME}] Sentence Transformers not available")
         pass
 
-    # Option B: OpenAI (cần API key)
-    try:
-        from openai import OpenAI
-        client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
-        def embed(text: str) -> list:
-            resp = client.embeddings.create(input=text, model="text-embedding-3-small")
-            return resp.data[0].embedding
-        return embed
-    except ImportError:
-        pass
-
-    # Fallback: random embeddings cho test (KHÔNG dùng production)
-    import random
-    def embed(text: str) -> list:
-        return [random.random() for _ in range(384)]
-    print("⚠️  WARNING: Using random embeddings (test only). Install sentence-transformers.")
-    return embed
+    return None
 
 
-def _get_collection():
+def retrieve_from_chroma(
+    query: str,
+    top_k: int = DEFAULT_TOP_K,
+    db_path: Path = CHROMA_DB_DIR
+) -> Dict[str, Any]:
     """
-    Kết nối ChromaDB collection.
-    TODO Sprint 2: Đảm bảo collection đã được build từ Step 3 trong README.
-    """
-    import chromadb
-    client = chromadb.PersistentClient(path="./chroma_db")
-    try:
-        collection = client.get_collection("day09_docs")
-    except Exception:
-        # Auto-create nếu chưa có
-        collection = client.get_or_create_collection(
-            "day09_docs",
-            metadata={"hnsw:space": "cosine"}
-        )
-        print(f"⚠️  Collection 'day09_docs' chưa có data. Chạy index script trong README trước.")
-    return collection
+    Retrieve chunks từ ChromaDB dựa trên query embedding.
 
-
-def retrieve_dense(query: str, top_k: int = DEFAULT_TOP_K) -> list:
-    """
-    Dense retrieval: embed query → query ChromaDB → trả về top_k chunks.
-
-    TODO Sprint 2: Implement phần này.
-    - Dùng _get_embedding_fn() để embed query
-    - Query collection với n_results=top_k
-    - Format result thành list of dict
+    Args:
+        query: Câu hỏi/tìm kiếm từ user
+        top_k: Số chunks cần lấy (default 3)
+        db_path: Đường dẫn đến ChromaDB
 
     Returns:
-        list of {"text": str, "source": str, "score": float, "metadata": dict}
+        Dict:
+        {
+            "retrieved_chunks": [
+                {"text": str, "source": str, "score": float, "metadata": dict},
+                ...
+            ],
+            "retrieved_sources": ["doc1.txt", "doc2.txt"],
+            "error": None hoặc {"message": str, "type": str}
+        }
     """
-    # TODO: Implement dense retrieval
-    embed = _get_embedding_fn()
-    query_embedding = embed(query)
-
     try:
-        collection = _get_collection()
+        import chromadb
+        
+        # Get embedding function
+        embed_fn = _get_embedding_fn()
+        if not embed_fn:
+            return {
+                "retrieved_chunks": [],
+                "retrieved_sources": [],
+                "error": {
+                    "message": "No embedding function available",
+                    "type": "embedding_error"
+                }
+            }
+        
+        # Load ChromaDB
+        if not db_path.exists():
+            return {
+                "retrieved_chunks": [],
+                "retrieved_sources": [],
+                "error": {
+                    "message": f"ChromaDB not found at {db_path}",
+                    "type": "db_not_found"
+                }
+            }
+        
+        client = chromadb.PersistentClient(path=str(db_path))
+        
+        try:
+            collection = client.get_collection("rag_lab")
+        except Exception as e:
+            return {
+                "retrieved_chunks": [],
+                "retrieved_sources": [],
+                "error": {
+                    "message": f"Collection 'rag_lab' not found: {e}",
+                    "type": "collection_error"
+                }
+            }
+        
+        # Embed query
+        query_embedding = embed_fn(query)
+        
+        # Query ChromaDB
         results = collection.query(
             query_embeddings=[query_embedding],
             n_results=top_k,
-            include=["documents", "distances", "metadatas"]
+            include=["documents", "metadatas", "distances"]
         )
-
+        
+        # Parse results
         chunks = []
-        for i, (doc, dist, meta) in enumerate(zip(
-            results["documents"][0],
-            results["distances"][0],
-            results["metadatas"][0]
-        )):
-            chunks.append({
-                "text": doc,
-                "source": meta.get("source", "unknown"),
-                "score": round(1 - dist, 4),  # cosine similarity
-                "metadata": meta,
-            })
-        return chunks
-
+        sources_set = set()
+        
+        if results and results.get("documents") and len(results["documents"]) > 0:
+            for doc, meta, distance in zip(
+                results["documents"][0],
+                results["metadatas"][0],
+                results["distances"][0]
+            ):
+                # Convert distance to similarity score (1 - distance for cosine)
+                score = 1.0 - distance
+                
+                chunk = {
+                    "text": doc,
+                    "source": meta.get("source", "unknown"),
+                    "score": score,
+                    "metadata": meta
+                }
+                chunks.append(chunk)
+                sources_set.add(Path(meta.get("source", "unknown")).name)
+        
+        return {
+            "retrieved_chunks": chunks,
+            "retrieved_sources": list(sources_set),
+            "error": None
+        }
+    
     except Exception as e:
-        print(f"⚠️  ChromaDB query failed: {e}")
-        # Fallback: return empty (abstain)
-        return []
+        import traceback
+        return {
+            "retrieved_chunks": [],
+            "retrieved_sources": [],
+            "error": {
+                "message": f"Retrieval failed: {str(e)}",
+                "type": "retrieval_error",
+                "traceback": traceback.format_exc()
+            }
+        }
 
 
-def run(state: dict) -> dict:
+def run(state: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Worker entry point — gọi từ graph.py.
-
-    Args:
-        state: AgentState dict
-
-    Returns:
-        Updated AgentState với retrieved_chunks và retrieved_sources
+    Worker entry point - nhận state từ supervisor, trả về state cập nhật.
+    
+    Input from state:
+        - task: str (câu hỏi)
+        - (optional) top_k: int
+    
+    Output to state:
+        - retrieved_chunks: list
+        - retrieved_sources: list
+        - workers_called: append "retrieval_worker"
     """
     task = state.get("task", "")
-    top_k = state.get("retrieval_top_k", DEFAULT_TOP_K)
-
-    state.setdefault("workers_called", [])
-    state.setdefault("history", [])
-
-    state["workers_called"].append(WORKER_NAME)
-
-    # Log worker IO (theo contract)
-    worker_io = {
-        "worker": WORKER_NAME,
-        "input": {"task": task, "top_k": top_k},
-        "output": None,
-        "error": None,
-    }
-
-    try:
-        chunks = retrieve_dense(task, top_k=top_k)
-
-        sources = list({c["source"] for c in chunks})
-
-        state["retrieved_chunks"] = chunks
-        state["retrieved_sources"] = sources
-
-        worker_io["output"] = {
-            "chunks_count": len(chunks),
-            "sources": sources,
-        }
+    top_k = state.get("top_k", DEFAULT_TOP_K)
+    
+    # Call retrieval
+    result = retrieve_from_chroma(task, top_k=top_k, db_path=CHROMA_DB_DIR)
+    
+    # Update state
+    state["retrieved_chunks"] = result["retrieved_chunks"]
+    state["retrieved_sources"] = result["retrieved_sources"]
+    
+    if result["error"]:
+        state["history"].append(f"[{WORKER_NAME}] ERROR: {result['error']['message']}")
+    else:
         state["history"].append(
-            f"[{WORKER_NAME}] retrieved {len(chunks)} chunks from {sources}"
+            f"[{WORKER_NAME}] retrieved {len(result['retrieved_chunks'])} chunks "
+            f"from {len(result['retrieved_sources'])} sources"
         )
-
-    except Exception as e:
-        worker_io["error"] = {"code": "RETRIEVAL_FAILED", "reason": str(e)}
-        state["retrieved_chunks"] = []
-        state["retrieved_sources"] = []
-        state["history"].append(f"[{WORKER_NAME}] ERROR: {e}")
-
-    # Ghi worker IO vào state để trace
-    state.setdefault("worker_io_logs", []).append(worker_io)
-
+    
+    state["workers_called"].append(WORKER_NAME)
     return state
 
 
 # ─────────────────────────────────────────────
+# CLI / Test
+# ─────────────────────────────────────────────
+
+if __name__ == "__main__":
+    print("="*80)
+    print(f"  {WORKER_NAME.upper()} - STANDALONE TEST")
+    print("="*80)
+    
+    # Test cases
+    test_queries = [
+        "SLA xử lý ticket P1 là bao lâu?",
+        "Khách hàng yêu cầu hoàn tiền vì sản phẩm lỗi, quy trình như thế nào?",
+        "Cấp quyền Level 3 để khắc phục sự cố khẩn cấp cần gì?",
+    ]
+    
+    for i, query in enumerate(test_queries, 1):
+        print(f"\n[TEST {i}] Query: {query}")
+        print("-" * 80)
+        
+        result = retrieve_from_chroma(query, top_k=3)
+        
+        if result["error"]:
+            print(f"❌ Error: {result['error']['message']}")
+            if "traceback" in result["error"]:
+                print(result["error"]["traceback"])
+        else:
+            print(f"✅ Retrieved {len(result['retrieved_chunks'])} chunks from {len(result['retrieved_sources'])} sources")
+            for j, chunk in enumerate(result["retrieved_chunks"], 1):
+                print(f"\n  [Chunk {j}] Score: {chunk['score']:.3f}")
+                print(f"  Source: {chunk['source']}")
+                print(f"  Section: {chunk['metadata'].get('section', 'N/A')}")
+                print(f"  Text: {chunk['text'][:150]}...")
+    
+    print("\n" + "="*80)
+    print("  Test complete!")
+    print("="*80)
 # Test độc lập
 # ─────────────────────────────────────────────
 

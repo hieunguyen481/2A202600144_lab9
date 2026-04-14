@@ -7,12 +7,20 @@ Kiến trúc:
 
 Chạy thử:
     python graph.py
+    python graph.py "Ticket P1 lúc 2am escalation xảy ra thế nào?"
+    python graph.py "Khách hàng yêu cầu hoàn tiền vì sản phẩm lỗi"
 """
 
 import json
 import os
+import sys
+import time
 from datetime import datetime
 from typing import TypedDict, Literal, Optional
+from pathlib import Path
+from dotenv import load_dotenv
+
+load_dotenv()
 
 # Uncomment nếu dùng LangGraph:
 # from langgraph.graph import StateGraph, END
@@ -80,51 +88,72 @@ def make_initial_state(task: str) -> AgentState:
 def supervisor_node(state: AgentState) -> AgentState:
     """
     Supervisor phân tích task và quyết định:
-    1. Route sang worker nào
-    2. Có cần MCP tool không
-    3. Có risk cao cần HITL không
+    1. Route sang worker nào (retrieval_worker, policy_tool_worker, human_review)
+    2. Có cần MCP tool không (needs_tool)
+    3. Có risk cao cần HITL không (risk_high)
 
-    TODO Sprint 1: Implement routing logic dựa vào task keywords.
+    Routing Rules:
+    - Policy Keywords ("hoàn tiền", "refund", "flash sale", "license", "cấp quyền", "access level")
+      → policy_tool_worker + needs_tool=True
+    - SLA/Ticket Keywords ("P1", "escalation", "sla", "ticket", "interrupt")
+      → retrieval_worker
+    - Emergency + Unknown Error ("err-xxx") + risk_high
+      → human_review
+    - Default
+      → retrieval_worker
     """
     task = state["task"].lower()
-    state["history"].append(f"[supervisor] received task: {state['task'][:80]}")
+    state["history"].append(f"[supervisor] received task: {state['task'][:100]}...")
 
-    # --- TODO: Implement routing logic ---
-    # Gợi ý:
-    # - "hoàn tiền", "refund", "flash sale", "license" → policy_tool_worker
-    # - "cấp quyền", "access level", "level 3", "emergency" → policy_tool_worker
-    # - "P1", "escalation", "sla", "ticket" → retrieval_worker
-    # - mã lỗi không rõ (ERR-XXX), không đủ context → human_review
-    # - còn lại → retrieval_worker
-
-    route = "retrieval_worker"         # TODO: thay bằng logic thực
-    route_reason = "default route"    # TODO: thay bằng lý do thực
+    # ─── Initialize ───
+    route = "retrieval_worker"
+    route_reason = ""
     needs_tool = False
     risk_high = False
 
-    # Ví dụ routing cơ bản — nhóm phát triển thêm:
-    policy_keywords = ["hoàn tiền", "refund", "flash sale", "license", "cấp quyền", "access", "level 3"]
-    risk_keywords = ["emergency", "khẩn cấp", "2am", "không rõ", "err-"]
-
+    # ─── Check Policy Keywords ───
+    policy_keywords = [
+        "hoàn tiền", "refund", "flash sale", "khuyến mãi", "promotion",
+        "license", "cấp quyền", "access", "level 3", "level3", "contractor",
+        "admin access", "permission", "quyền truy cập"
+    ]
     if any(kw in task for kw in policy_keywords):
         route = "policy_tool_worker"
-        route_reason = f"task contains policy/access keyword"
+        route_reason = "detected policy/access keyword (refund/access/license/contractor)"
         needs_tool = True
 
+    # ─── Check SLA/Ticket Keywords ───
+    sla_keywords = [
+        "p1", "sla", "ticket", "escalation", "escalate",
+        "interrupt", "priority", "urgent", "sự cố", "lỗi", "sự cố"
+    ]
+    if any(kw in task for kw in sla_keywords) and route == "retrieval_worker":
+        route = "retrieval_worker"
+        route_reason = "detected SLA/ticket keyword (P1/SLA/escalation)"
+        needs_tool = True if "p1" in task or "escalation" in task else False
+
+    # ─── Check Risk Keywords ───
+    risk_keywords = [
+        "emergency", "khẩn cấp", "2am", "night", "critical",
+        "không rõ", "unknown", "err-", "error", "không có"
+    ]
     if any(kw in task for kw in risk_keywords):
         risk_high = True
-        route_reason += " | risk_high flagged"
+        route_reason += " | risk_high=True"
 
-    # Human review override
-    if risk_high and "err-" in task:
+    # ─── Human Review Override ───
+    unknown_error_pattern = any(keyword in task for keyword in ["err-", "error-", "unknown"] )
+    if unknown_error_pattern and risk_high:
         route = "human_review"
-        route_reason = "unknown error code + risk_high → human review"
+        route_reason = "unknown error code + high risk → requires human review"
 
     state["supervisor_route"] = route
-    state["route_reason"] = route_reason
+    state["route_reason"] = route_reason if route_reason else "default routing rule"
     state["needs_tool"] = needs_tool
     state["risk_high"] = risk_high
-    state["history"].append(f"[supervisor] route={route} reason={route_reason}")
+    state["history"].append(
+        f"[supervisor] route={route} reason={state['route_reason']} risk_high={risk_high} needs_tool={needs_tool}"
+    )
 
     return state
 
@@ -175,58 +204,87 @@ def human_review_node(state: AgentState) -> AgentState:
 # 5. Import Workers
 # ─────────────────────────────────────────────
 
-# TODO Sprint 2: Uncomment sau khi implement workers
-# from workers.retrieval import run as retrieval_run
-# from workers.policy_tool import run as policy_tool_run
-# from workers.synthesis import run as synthesis_run
+from workers.retrieval import run as retrieval_run
+from workers.policy_tool import run as policy_tool_run
+from workers.synthesis import run as synthesis_run
 
 
 def retrieval_worker_node(state: AgentState) -> AgentState:
     """Wrapper gọi retrieval worker."""
-    # TODO Sprint 2: Thay bằng retrieval_run(state)
-    state["workers_called"].append("retrieval_worker")
-    state["history"].append("[retrieval_worker] called")
-
-    # Placeholder output để test graph chạy được
-    state["retrieved_chunks"] = [
-        {"text": "SLA P1: phản hồi 15 phút, xử lý 4 giờ.", "source": "sla_p1_2026.txt", "score": 0.92}
-    ]
-    state["retrieved_sources"] = ["sla_p1_2026.txt"]
-    state["history"].append(f"[retrieval_worker] retrieved {len(state['retrieved_chunks'])} chunks")
-    return state
+    return retrieval_run(state)
 
 
 def policy_tool_worker_node(state: AgentState) -> AgentState:
     """Wrapper gọi policy/tool worker."""
-    # TODO Sprint 2: Thay bằng policy_tool_run(state)
-    state["workers_called"].append("policy_tool_worker")
-    state["history"].append("[policy_tool_worker] called")
-
-    # Placeholder output
-    state["policy_result"] = {
-        "policy_applies": True,
-        "policy_name": "refund_policy_v4",
-        "exceptions_found": [],
-        "source": "policy_refund_v4.txt",
-    }
-    state["history"].append("[policy_tool_worker] policy check complete")
-    return state
+    return policy_tool_run(state)
 
 
 def synthesis_worker_node(state: AgentState) -> AgentState:
     """Wrapper gọi synthesis worker."""
-    # TODO Sprint 2: Thay bằng synthesis_run(state)
-    state["workers_called"].append("synthesis_worker")
-    state["history"].append("[synthesis_worker] called")
+    return synthesis_run(state)
 
-    # Placeholder output
-    chunks = state.get("retrieved_chunks", [])
-    sources = state.get("retrieved_sources", [])
-    state["final_answer"] = f"[PLACEHOLDER] Câu trả lời được tổng hợp từ {len(chunks)} chunks."
-    state["sources"] = sources
-    state["confidence"] = 0.75
-    state["history"].append(f"[synthesis_worker] answer generated, confidence={state['confidence']}")
-    return state
+
+# ─────────────────────────────────────────────
+# 6. Trace Logging & Persistence
+# ─────────────────────────────────────────────
+
+def _ensure_trace_dir():
+    """Tạo artifacts/traces nếu chưa có."""
+    trace_dir = Path("./artifacts/traces")
+    trace_dir.mkdir(parents=True, exist_ok=True)
+    return trace_dir
+
+
+def save_trace(state: AgentState) -> str:
+    """
+    Lưu trace dưới dạng JSON.
+    Format: artifacts/traces/{run_id}.json
+
+    Returns:
+        Đường dẫn file được lưu
+    """
+    trace_dir = _ensure_trace_dir()
+    trace_output = {
+        "run_id": state["run_id"],
+        "timestamp": datetime.now().isoformat(),
+        "task": state["task"],
+        "supervisor_route": state["supervisor_route"],
+        "route_reason": state["route_reason"],
+        "risk_high": state["risk_high"],
+        "needs_tool": state["needs_tool"],
+        "hitl_triggered": state["hitl_triggered"],
+        "workers_called": state["workers_called"],
+        "mcp_tools_used": state["mcp_tools_used"],
+        "latency_ms": state["latency_ms"],
+        "final_answer": state["final_answer"],
+        "sources": state["sources"],
+        "confidence": state["confidence"],
+        "history": state["history"],
+    }
+
+    filepath = trace_dir / f"{state['run_id']}.json"
+    with open(filepath, "w", encoding="utf-8") as f:
+        json.dump(trace_output, f, indent=2, ensure_ascii=False)
+
+    return str(filepath)
+
+
+def print_trace_summary(state: AgentState) -> None:
+    """In summary của trace ra console."""
+    print("\n" + "="*80)
+    print(f"  TRACE SUMMARY — {state['run_id']}")
+    print("="*80)
+    print(f"Task:              {state['task'][:100]}")
+    print(f"Route:             {state['supervisor_route']}")
+    print(f"Route Reason:      {state['route_reason']}")
+    print(f"Workers Called:    {', '.join(state['workers_called'])}")
+    print(f"Risk High:         {state['risk_high']}")
+    print(f"Needs Tool:        {state['needs_tool']}")
+    print(f"Latency:           {state['latency_ms']}ms")
+    print(f"Confidence:        {state['confidence']:.2f}")
+    print(f"Final Answer:      {state['final_answer'][:80]}...")
+    print(f"Sources:           {', '.join(state['sources'])}")
+    print("="*80 + "\n")
 
 
 # ─────────────────────────────────────────────
@@ -297,6 +355,41 @@ def run_graph(task: str) -> AgentState:
     state = make_initial_state(task)
     result = _graph(state)
     return result
+
+
+# ─────────────────────────────────────────────
+# 8. CLI & Testing
+# ─────────────────────────────────────────────
+
+if __name__ == "__main__":
+    # Default test cases nếu không có argument
+    test_cases = [
+        "Ticket P1 lúc 2am escalation xảy ra thế nào?",
+        "Khách hàng yêu cầu hoàn tiền vì sản phẩm lỗi - chính sách nào áp dụng?",
+        "Contractor cần Admin Access để sửa P1 khẩn cấp — quy trình tạm thời là gì?",
+        "Flash Sale product — khách hàng lỗi sau 24h, refund được không?",
+    ]
+
+    # Use CLI argument if provided
+    if len(sys.argv) > 1:
+        test_cases = [" ".join(sys.argv[1:])]
+
+    print(f"\n🚀 Sprint 1 - Supervisor Orchestrator")
+    print(f"   Running {len(test_cases)} test case(s)\n")
+
+    for i, task in enumerate(test_cases, 1):
+        print(f"\n[TEST {i}] Task: {task}")
+        print("-" * 80)
+
+        # Run graph
+        state = run_graph(task)
+
+        # Print trace summary
+        print_trace_summary(state)
+
+        # Save trace to file
+        trace_file = save_trace(state)
+        print(f"✅ Trace saved to: {trace_file}\n")
 
 
 def save_trace(state: AgentState, output_dir: str = "./artifacts/traces") -> str:
